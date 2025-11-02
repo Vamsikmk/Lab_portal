@@ -1,12 +1,15 @@
 import React, { useState, useEffect } from 'react'
+import { useRouter } from 'next/router'
 import Layout from '../components/Layout'
+import { apiClient } from '../lib/api'
 import {
   MagnifyingGlassIcon,
   FunnelIcon,
   DocumentArrowDownIcon,
   EyeIcon,
-  PencilIcon,
+  XMarkIcon,
   BeakerIcon,
+  PencilIcon,
 } from '@heroicons/react/24/outline'
 
 interface Sample {
@@ -14,7 +17,7 @@ interface Sample {
   customerName: string
   vendorName: string
   sampleType: string
-  status: 'submitted' | 'processing' | 'completed' | 'failed'
+  status: 'submitted' | 'received' | 'in_processing' | 'completed' | 'failed'
   priority: 'high' | 'medium' | 'low'
   submittedAt: string
   completedAt?: string
@@ -28,7 +31,9 @@ const StatusBadge = ({ status }: { status: string }) => {
     switch (status.toLowerCase()) {
       case 'submitted':
         return 'bg-blue-100 text-blue-800'
-      case 'processing':
+      case 'received':
+        return 'bg-purple-100 text-purple-800'
+      case 'in_processing':
         return 'bg-yellow-100 text-yellow-800'
       case 'completed':
         return 'bg-green-100 text-green-800'
@@ -67,113 +72,255 @@ const PriorityBadge = ({ priority }: { priority: 'high' | 'medium' | 'low' }) =>
   )
 }
 
+interface NewSampleFormProps {
+  onSubmit: (sampleData: any) => void
+  onCancel: () => void
+}
+
+const NewSampleForm: React.FC<NewSampleFormProps> = ({ onSubmit, onCancel }) => {
+  const [formData, setFormData] = useState({
+    customer_id: '',
+    sample_type: 'stool',
+    notes: ''
+  })
+  const [selectedCustomer, setSelectedCustomer] = useState<any>(null)
+  const [customerSearch, setCustomerSearch] = useState('')
+  const [customerOptions, setCustomerOptions] = useState<any[]>([])
+  const [showDropdown, setShowDropdown] = useState(false)
+  const [searchingCustomers, setSearchingCustomers] = useState(false)
+
+  const searchCustomers = async (query: string) => {
+    if (!query || query.length < 2) {
+      setCustomerOptions([])
+      setShowDropdown(false)
+      return
+    }
+
+    setSearchingCustomers(true)
+    
+    try {
+      const response = await apiClient.searchCustomers(query)
+      if (response.success && response.data.customers) {
+        setCustomerOptions(response.data.customers)
+        setShowDropdown(true)
+      }
+    } catch (error) {
+      console.error('Error searching customers:', error)
+      setCustomerOptions([])
+    } finally {
+      setSearchingCustomers(false)
+    }
+  }
+
+  const handleCustomerSearchChange = (value: string) => {
+    setCustomerSearch(value)
+    
+    // Clear selection if user modifies search
+    if (selectedCustomer && value !== selectedCustomer.display_text) {
+      setSelectedCustomer(null)
+      setFormData({ ...formData, customer_id: '' })
+    }
+    
+    // Debounce search
+    const timeoutId = setTimeout(() => {
+      searchCustomers(value)
+    }, 300)
+    
+    return () => clearTimeout(timeoutId)
+  }
+
+  const selectCustomer = (customer: any) => {
+    setSelectedCustomer(customer)
+    setCustomerSearch(customer.display_text)
+    setFormData({ ...formData, customer_id: customer.customer_id.toString() })
+    setShowDropdown(false)
+    setCustomerOptions([])
+  }
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!selectedCustomer) {
+      alert('Please select a customer')
+      return
+    }
+    onSubmit(formData)
+  }
+
+  return (
+    <form onSubmit={handleSubmit} className="space-y-4">
+      <div className="relative">
+        <label className="block text-sm font-medium text-secondary-700 mb-1">
+          Customer ID
+        </label>
+        <input
+          type="text"
+          value={customerSearch}
+          onChange={(e) => handleCustomerSearchChange(e.target.value)}
+          className={`w-full px-3 py-2 border rounded-md focus:outline-none focus:ring-1 ${
+            selectedCustomer 
+              ? 'border-green-300 focus:ring-green-500 focus:border-green-500'
+              : 'border-secondary-300 focus:ring-primary-500 focus:border-primary-500'
+          }`}
+          placeholder="Enter Customer ID (e.g., 264, 603)..."
+          required
+        />
+        
+        {/* Dropdown */}
+        {showDropdown && customerOptions.length > 0 && (
+          <div className="absolute z-10 w-full mt-1 bg-white border border-secondary-300 rounded-md shadow-lg max-h-60 overflow-auto">
+            {customerOptions.map((customer) => (
+              <button
+                key={customer.customer_id}
+                type="button"
+                onClick={() => selectCustomer(customer)}
+                className="w-full text-left px-3 py-2 hover:bg-secondary-50 focus:bg-secondary-50 border-b border-secondary-100 last:border-b-0"
+              >
+                <div className="font-medium text-secondary-900">
+                  {customer.full_name}
+                </div>
+                <div className="text-sm text-secondary-600">
+                  ID: {customer.customer_id} • {customer.email}
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
+        
+        {/* Loading indicator */}
+        {searchingCustomers && (
+          <p className="mt-1 text-sm text-secondary-500">Searching customers...</p>
+        )}
+        
+        {/* Selected customer confirmation */}
+        {selectedCustomer && (
+          <p className="mt-1 text-sm text-green-600">
+            ✓ Selected: {selectedCustomer.full_name} (ID: {selectedCustomer.customer_id})
+          </p>
+        )}
+        
+        {/* No results */}
+        {customerSearch.length >= 2 && !searchingCustomers && customerOptions.length === 0 && !selectedCustomer && (
+          <p className="mt-1 text-sm text-red-600">No customers found</p>
+        )}
+      </div>
+
+      <div>
+        <label className="block text-sm font-medium text-secondary-700 mb-1">
+          Sample Type
+        </label>
+        <select
+          value={formData.sample_type}
+          onChange={(e) => setFormData({ ...formData, sample_type: e.target.value })}
+          className="w-full px-3 py-2 border border-secondary-300 rounded-md focus:outline-none focus:ring-1 focus:ring-primary-500 focus:border-primary-500"
+        >
+          <option value="stool">Stool</option>
+          <option value="saliva">Saliva</option>
+          <option value="oral">Oral</option>
+          <option value="skin">Skin</option>
+          <option value="vaginal">Vaginal</option>
+          <option value="other">Other</option>
+        </select>
+      </div>
+
+      <div>
+        <label className="block text-sm font-medium text-secondary-700 mb-1">
+          Notes (Optional)
+        </label>
+        <textarea
+          value={formData.notes}
+          onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
+          className="w-full px-3 py-2 border border-secondary-300 rounded-md focus:outline-none focus:ring-1 focus:ring-primary-500 focus:border-primary-500"
+          rows={3}
+          placeholder="Any additional notes about the sample"
+        />
+      </div>
+
+      <div className="flex justify-end space-x-3 pt-4">
+        <button
+          type="button"
+          onClick={onCancel}
+          className="px-4 py-2 text-sm font-medium text-secondary-700 bg-white border border-secondary-300 rounded-md hover:bg-secondary-50"
+        >
+          Cancel
+        </button>
+        <button
+          type="submit"
+          className="px-4 py-2 text-sm font-medium text-white bg-primary-600 border border-transparent rounded-md hover:bg-primary-700"
+        >
+          Register Sample
+        </button>
+      </div>
+    </form>
+  )
+}
+
 export default function Samples() {
+  const router = useRouter()
   const [samples, setSamples] = useState<Sample[]>([])
   const [loading, setLoading] = useState(true)
   const [searchTerm, setSearchTerm] = useState('')
   const [statusFilter, setStatusFilter] = useState<string>('all')
   const [priorityFilter, setPriorityFilter] = useState<string>('all')
   const [currentPage, setCurrentPage] = useState(1)
+  const [showNewSampleModal, setShowNewSampleModal] = useState(false)
   const itemsPerPage = 10
 
-  useEffect(() => {
-    // Simulate API call - replace with actual API call
-    const fetchSamples = async () => {
-      try {
-        // Mock data for demonstration
-        setTimeout(() => {
-          setSamples([
-            {
-              id: 'SMP-2024-001',
-              customerName: 'BioTech Solutions',
-              vendorName: 'GeneLab Inc.',
-              sampleType: 'Gut Microbiome',
-              status: 'processing',
-              priority: 'high',
-              submittedAt: '2024-01-15T10:30:00Z',
-              notes: 'Rush order - clinical trial sample',
-            },
-            {
-              id: 'SMP-2024-002',
-              customerName: 'Health Analytics Co',
-              vendorName: 'MicroSeq Labs',
-              sampleType: 'Soil Microbiome',
-              status: 'submitted',
-              priority: 'medium',
-              submittedAt: '2024-01-15T09:15:00Z',
-            },
-            {
-              id: 'SMP-2024-003',
-              customerName: 'Research Institute',
-              vendorName: 'GeneLab Inc.',
-              sampleType: 'Water Sample',
-              status: 'completed',
-              priority: 'low',
-              submittedAt: '2024-01-15T08:45:00Z',
-              completedAt: '2024-01-15T14:30:00Z',
-              reportUrl: '/reports/SMP-2024-003.pdf',
-            },
-            {
-              id: 'SMP-2024-004',
-              customerName: 'MicroGen Labs',
-              vendorName: 'BioSequence Corp',
-              sampleType: 'Oral Microbiome',
-              status: 'processing',
-              priority: 'high',
-              submittedAt: '2024-01-15T08:00:00Z',
-              fastqFileUrl: '/files/SMP-2024-004.fastq',
-            },
-            {
-              id: 'SMP-2024-005',
-              customerName: 'Clinical Partners',
-              vendorName: 'MicroSeq Labs',
-              sampleType: 'Skin Microbiome',
-              status: 'failed',
-              priority: 'medium',
-              submittedAt: '2024-01-14T16:30:00Z',
-              notes: 'Processing failed - insufficient DNA quality',
-            },
-            // Add more mock samples...
-            {
-              id: 'SMP-2024-006',
-              customerName: 'Academic Research',
-              vendorName: 'GeneLab Inc.',
-              sampleType: 'Environmental',
-              status: 'completed',
-              priority: 'low',
-              submittedAt: '2024-01-14T15:20:00Z',
-              completedAt: '2024-01-15T11:45:00Z',
-              reportUrl: '/reports/SMP-2024-006.pdf',
-            },
-            {
-              id: 'SMP-2024-007',
-              customerName: 'Pharma Corp',
-              vendorName: 'BioSequence Corp',
-              sampleType: 'Gut Microbiome',
-              status: 'submitted',
-              priority: 'high',
-              submittedAt: '2024-01-14T14:10:00Z',
-            },
-            {
-              id: 'SMP-2024-008',
-              customerName: 'Wellness Clinic',
-              vendorName: 'MicroSeq Labs',
-              sampleType: 'Oral Microbiome',
-              status: 'processing',
-              priority: 'medium',
-              submittedAt: '2024-01-14T13:30:00Z',
-            },
-          ])
-          setLoading(false)
-        }, 1000)
-      } catch (error) {
-        console.error('Failed to fetch samples:', error)
-        setLoading(false)
+  const fetchSamples = async () => {
+    try {
+      setLoading(true)
+      // Call real API to get samples from database
+      const response = await apiClient.getSamples()
+      console.log('🔍 Samples API Response:', response)
+      
+      if (response.success && response.data) {
+        // Handle different response formats
+        const samplesData = Array.isArray(response.data) ? response.data : 
+                          (response.data as any).samples ? (response.data as any).samples : []
+        
+        // Transform API data to match frontend interface
+        const transformedSamples = samplesData.map((sample: any) => ({
+          id: sample.sampleId || sample.sample_id,
+          customerName: sample.customerName || sample.customer_name || 
+                       (sample.metadata?.customer_name) || 'Unknown Customer',
+          vendorName: sample.vendorName || 'Lab Portal',
+          sampleType: sample.sampleType || sample.sample_type || 'Unknown Type', 
+          status: sample.processingStatus || sample.status || 'received',
+          priority: sample.priority || 'medium',
+          submittedAt: sample.submittedAt || sample.received_date || sample.created_at,
+          completedAt: sample.completedAt || sample.processing_completed_at,
+          notes: sample.notes
+        }))
+        setSamples(transformedSamples)
+      } else {
+        // Fallback to empty array if no data
+        setSamples([])
       }
+      setLoading(false)
+    } catch (error) {
+      console.error('Failed to fetch samples:', error)
+      setSamples([]) // Set empty array on error
+      setLoading(false)
     }
+  }
 
+  useEffect(() => {
     fetchSamples()
   }, [])
+
+  // Check for URL parameters to auto-open modal or set filters
+  useEffect(() => {
+    if (router.query.action === 'new') {
+      setShowNewSampleModal(true)
+      // Remove the action parameter from URL to clean it up
+      router.replace('/samples', undefined, { shallow: true })
+    }
+    
+    if (router.query.status && typeof router.query.status === 'string') {
+      setStatusFilter(router.query.status)
+      // Clean up URL parameter
+      router.replace('/samples', undefined, { shallow: true })
+    }
+  }, [router.query.action, router.query.status])
 
   // Filter samples based on search and filters
   const filteredSamples = samples.filter(sample => {
@@ -231,7 +378,10 @@ export default function Samples() {
               <DocumentArrowDownIcon className="h-4 w-4 mr-2" />
               Export
             </button>
-            <button className="inline-flex items-center px-4 py-2 border border-transparent rounded-md shadow-sm bg-primary-600 text-sm font-medium text-white hover:bg-primary-700">
+            <button 
+              onClick={() => setShowNewSampleModal(true)}
+              className="inline-flex items-center px-4 py-2 border border-transparent rounded-md shadow-sm bg-primary-600 text-sm font-medium text-white hover:bg-primary-700"
+            >
               <BeakerIcon className="h-4 w-4 mr-2" />
               New Sample
             </button>
@@ -264,7 +414,8 @@ export default function Samples() {
               >
                 <option value="all">All Statuses</option>
                 <option value="submitted">Submitted</option>
-                <option value="processing">Processing</option>
+                <option value="received">Received</option>
+                <option value="in_processing">Processing</option>
                 <option value="completed">Completed</option>
                 <option value="failed">Failed</option>
               </select>
@@ -370,6 +521,35 @@ export default function Samples() {
                         >
                           <PencilIcon className="h-4 w-4" />
                         </button>
+                        {sample.status === 'received' && (
+                          <button
+                            onClick={async () => {
+                              try {
+                                console.log(`Starting processing for sample ${sample.id}`)
+                                const response = await apiClient.updateSampleStatus(
+                                  sample.id, 
+                                  'in_processing',
+                                  'Processing started from lab dashboard'
+                                )
+                                
+                                if (response.success) {
+                                  console.log('Status updated successfully:', response)
+                                  // Refresh the list to show updated status
+                                  await fetchSamples()
+                                } else {
+                                  throw new Error(response.message || 'Failed to update status')
+                                }
+                              } catch (error) {
+                                console.error('Error starting processing:', error)
+                                alert('Failed to start processing. Please try again.')
+                              }
+                            }}
+                            className="text-yellow-600 hover:text-yellow-900"
+                            title="Start Processing"
+                          >
+                            <span className="text-xs">▶️</span>
+                          </button>
+                        )}
                         {sample.reportUrl && (
                           <button
                             className="text-green-600 hover:text-green-900"
@@ -415,6 +595,40 @@ export default function Samples() {
           </div>
         </div>
       </div>
+
+      {/* New Sample Modal */}
+      {showNewSampleModal && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+          <div className="bg-white rounded-lg p-6 w-full max-w-md mx-4">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-lg font-medium text-secondary-900">Register New Sample</h3>
+              <button
+                onClick={() => setShowNewSampleModal(false)}
+                className="text-secondary-400 hover:text-secondary-600"
+              >
+                <XMarkIcon className="h-6 w-6" />
+              </button>
+            </div>
+            
+            <NewSampleForm 
+              onSubmit={async (sampleData) => {
+                try {
+                  console.log('Registering sample:', sampleData)
+                  const response = await apiClient.registerLabSample(sampleData)
+                  console.log('Sample registered successfully:', response)
+                  setShowNewSampleModal(false)
+                  // Refresh samples list to show the new sample
+                  await fetchSamples()
+                } catch (error) {
+                  console.error('Error registering sample:', error)
+                  alert('Failed to register sample. Please try again.')
+                }
+              }}
+              onCancel={() => setShowNewSampleModal(false)}
+            />
+          </div>
+        </div>
+      )}
     </Layout>
   )
 }

@@ -46,37 +46,36 @@ class ExternalDatabaseService:
             tables_result = session.execute(tables_query).fetchall()
             logger.info(f"Available tables: {[row[0] for row in tables_result]}")
             
-            # Total samples (checking if products table exists, otherwise use user_account)
-            try:
-                total_samples_query = text("SELECT COUNT(*) FROM public.product")
-                total_samples = session.execute(total_samples_query).scalar() or 0
-            except:
-                # If product table doesn't exist, use user_account as fallback
-                total_samples_query = text("SELECT COUNT(*) FROM public.user_account WHERE role = 'patient'")
-                total_samples = session.execute(total_samples_query).scalar() or 0
+            # Total samples from samples table (real lab workflow)
+            total_samples_query = text("SELECT COUNT(*) FROM samples")
+            total_samples = session.execute(total_samples_query).scalar() or 0
             
-            # Pending samples (products without impressions as proxy)
+            # Pending samples (received but not yet processing)
             pending_samples_query = text("""
-                SELECT COUNT(*) FROM public.product 
-                WHERE impressions IS NULL OR impressions = 0
+                SELECT COUNT(*) FROM samples 
+                WHERE status IN ('PENDING_COLLECTION', 'RECEIVED') 
+                OR (status = 'IN_PROCESSING' AND processing_completed_at IS NULL)
             """)
             pending_samples = session.execute(pending_samples_query).scalar() or 0
             
-            # Completed samples (products with impressions)
+            # Completed samples (processing completed)
             completed_samples_query = text("""
-                SELECT COUNT(*) FROM public.product 
-                WHERE impressions > 0
+                SELECT COUNT(*) FROM samples 
+                WHERE status IN ('PROCESSING_COMPLETE', 'REPORT_GENERATED', 'DELIVERED')
             """)
             completed_samples = session.execute(completed_samples_query).scalar() or 0
             
-            # Average processing time (simulated - 24-72 hours)
-            avg_processing_time = 48.5
-            
-            # Reports generated (products with descriptions as proxy)
-            reports_generated_query = text("""
-                SELECT COUNT(*) FROM public.product 
-                WHERE description IS NOT NULL AND description != ''
+            # Average processing time (from samples with completed processing)
+            avg_processing_query = text("""
+                SELECT AVG(processing_duration_seconds / 3600.0) 
+                FROM samples 
+                WHERE processing_duration_seconds IS NOT NULL
             """)
+            avg_processing_result = session.execute(avg_processing_query).scalar()
+            avg_processing_time = round(float(avg_processing_result), 1) if avg_processing_result else 48.5
+            
+            # Reports generated (from patient_reports table)
+            reports_generated_query = text("SELECT COUNT(*) FROM patient_reports")
             reports_generated = session.execute(reports_generated_query).scalar() or 0
             
             # Active customers (patients)
@@ -102,29 +101,34 @@ class ExternalDatabaseService:
             session.close()
     
     async def get_recent_samples(self, limit: int = 5) -> List[Dict[str, Any]]:
-        """Get recent samples from external database"""
+        """Get recent samples from external database - real lab workflow"""
         session = self.get_external_db_session()
         try:
             query = text("""
                 SELECT 
-                    p.product_id as sample_id,
+                    s.sample_id,
                     CONCAT(ua.first_name, ' ', ua.last_name) as customer_name,
-                    p.name as sample_type,
+                    s.sample_type as sample_type,
+                    s.status,
+                    COALESCE(s.received_date, s.created_at) as submitted_at,
                     CASE 
-                        WHEN p.impressions > 0 THEN 'completed'
-                        WHEN p.impressions = 0 THEN 'processing'
-                        ELSE 'submitted'
-                    END as status,
-                    p.created_at as submitted_at,
+                        WHEN s.status IN ('PROCESSING_COMPLETE', 'REPORT_GENERATED', 'DELIVERED') THEN 'completed'
+                        WHEN s.status = 'IN_PROCESSING' THEN 'processing'
+                        WHEN s.status = 'RECEIVED' THEN 'received'
+                        WHEN s.status = 'PENDING_COLLECTION' THEN 'pending'
+                        ELSE LOWER(s.status::text)
+                    END as processing_status,
                     CASE 
-                        WHEN p.regular_price > 100 THEN 'high'
-                        WHEN p.regular_price > 50 THEN 'medium'
+                        WHEN s.quality_score >= 0.8 THEN 'high'
+                        WHEN s.quality_score >= 0.6 THEN 'medium'
                         ELSE 'low'
-                    END as priority
-                FROM public.product p
-                LEFT JOIN public.user_account ua ON p.vendor_id::text = ua.user_id::text
-                WHERE p.created_at IS NOT NULL
-                ORDER BY p.created_at DESC
+                    END as priority,
+                    s.participant_id,
+                    s.barcode
+                FROM samples s
+                LEFT JOIN user_account ua ON SUBSTRING(s.participant_id FROM 2)::INTEGER = ua.user_id
+                WHERE s.created_at IS NOT NULL
+                ORDER BY COALESCE(s.received_date, s.created_at) DESC
                 LIMIT :limit
             """)
             
@@ -138,11 +142,18 @@ class ExternalDatabaseService:
                 if sample_dict['submitted_at']:
                     sample_dict['submitted_at'] = sample_dict['submitted_at'].strftime('%Y-%m-%d %H:%M:%S')
                 
-                # Ensure all required fields are present
+                # Ensure all required fields are present for frontend
                 sample_dict['id'] = str(sample_dict['sample_id'])
                 sample_dict['customerName'] = sample_dict['customer_name'] or 'Unknown Customer'
                 sample_dict['sampleType'] = sample_dict['sample_type'] or 'Microbiome Analysis'
                 sample_dict['submittedAt'] = sample_dict['submitted_at'] or datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+                sample_dict['status'] = sample_dict['processing_status'] or sample_dict['status']
+                
+                # Add lab-specific fields
+                if sample_dict['participant_id']:
+                    sample_dict['participantId'] = sample_dict['participant_id']
+                if sample_dict['barcode']:
+                    sample_dict['barcode'] = sample_dict['barcode']
                 
                 samples.append(sample_dict)
             
@@ -153,6 +164,66 @@ class ExternalDatabaseService:
             raise
         finally:
             session.close()
+    
+    def validate_customer_exists(self, customer_id: int) -> bool:
+        """Check if a customer exists in the external vendor database"""
+        session = self.get_external_db_session()
+        try:
+            query = text("""
+                SELECT COUNT(*) 
+                FROM user_account 
+                WHERE user_id = :customer_id
+            """)
+            result = session.execute(query, {"customer_id": customer_id}).scalar()
+            return result > 0
+            
+        except SQLAlchemyError as e:
+            logger.error(f"Database error validating customer {customer_id}: {str(e)}")
+            return False
+        finally:
+            session.close()
+    
+    def get_customer_info(self, customer_id: int) -> Optional[Dict[str, Any]]:
+        """Get customer information from external vendor database"""
+        try:
+            session = self.get_external_db_session()
+            query = text("""
+                SELECT 
+                    user_id,
+                    first_name,
+                    last_name,
+                    email,
+                    status
+                FROM user_account 
+                WHERE user_id = :customer_id
+            """)
+            result = session.execute(query, {"customer_id": customer_id}).fetchone()
+            
+            if result:
+                # Access by index with safe handling of None values
+                customer_data = {
+                    "customer_id": result[0],  # user_id
+                    "first_name": result[1],   # first_name
+                    "last_name": result[2],    # last_name
+                    "email": result[3],        # email
+                    "phone_number": "",        # Not available in this table
+                    "status": result[4]        # status
+                }
+                return customer_data
+            return None
+            
+        except Exception as e:
+            # Return debug info instead of None
+            return {
+                "error": str(e),
+                "customer_id": customer_id,
+                "debug": "Exception occurred in get_customer_info"
+            }
+        finally:
+            try:
+                session.close()
+            except:
+                pass
     
     async def get_customer_insights(self) -> Dict[str, Any]:
         """Get customer insights from external database"""

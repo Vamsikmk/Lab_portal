@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react'
+import { useRouter } from 'next/router'
 import Layout from '../components/Layout'
 import StatCard from '../components/ui/StatCard'
 import StatusBadge from '../components/ui/StatusBadge'
@@ -34,6 +35,8 @@ interface RecentSample {
 }
 
 export default function Dashboard() {
+  const router = useRouter()
+  
   const [stats, setStats] = useState<DashboardStats>({
     totalSamples: 0,
     pendingSamples: 0,
@@ -302,21 +305,30 @@ export default function Dashboard() {
           <div className="bg-white shadow-sm rounded-lg border border-secondary-200 p-6">
             <h3 className="text-lg font-medium text-secondary-900 mb-4">Quick Actions</h3>
             <div className="space-y-3">
-              <button className="w-full flex items-center justify-between px-4 py-3 text-left bg-primary-50 border border-primary-200 rounded-lg hover:bg-primary-100 transition-colors">
+              <button 
+                onClick={() => router.push('/samples?action=new')}
+                className="w-full flex items-center justify-between px-4 py-3 text-left bg-primary-50 border border-primary-200 rounded-lg hover:bg-primary-100 transition-colors"
+              >
                 <div className="flex items-center">
                   <BeakerIcon className="h-5 w-5 text-primary-600 mr-3" />
                   <span className="font-medium text-secondary-900">Process New Sample</span>
                 </div>
                 <span className="text-primary-600">→</span>
               </button>
-              <button className="w-full flex items-center justify-between px-4 py-3 text-left bg-secondary-50 border border-secondary-200 rounded-lg hover:bg-secondary-100 transition-colors">
+              <button 
+                onClick={() => router.push('/reports')}
+                className="w-full flex items-center justify-between px-4 py-3 text-left bg-secondary-50 border border-secondary-200 rounded-lg hover:bg-secondary-100 transition-colors"
+              >
                 <div className="flex items-center">
                   <DocumentTextIcon className="h-5 w-5 text-secondary-600 mr-3" />
                   <span className="font-medium text-secondary-900">Generate Report</span>
                 </div>
                 <span className="text-secondary-600">→</span>
               </button>
-              <button className="w-full flex items-center justify-between px-4 py-3 text-left bg-secondary-50 border border-secondary-200 rounded-lg hover:bg-secondary-100 transition-colors">
+              <button 
+                onClick={() => router.push('/samples?status=failed')}
+                className="w-full flex items-center justify-between px-4 py-3 text-left bg-secondary-50 border border-secondary-200 rounded-lg hover:bg-secondary-100 transition-colors"
+              >
                 <div className="flex items-center">
                   <ExclamationTriangleIcon className="h-5 w-5 text-secondary-600 mr-3" />
                   <span className="font-medium text-secondary-900">Review Failed Samples</span>

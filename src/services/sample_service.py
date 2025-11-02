@@ -6,12 +6,13 @@ import uuid
 from datetime import datetime
 from typing import Optional, List, Dict, Any, Tuple
 
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 from sqlalchemy import select, and_, or_, func, update
 from sqlalchemy.orm import selectinload
 
 from src.models.sample import Sample, SampleStatus, SampleType
-from src.schemas.sample import SampleCreate, SampleUpdate, SampleStatusEnum
+from src.models.customer import Customer, CustomerStatus
+from src.schemas.sample import SampleCreate, SampleUpdate, SampleStatusEnum, LabSampleCreate
 
 logger = logging.getLogger(__name__)
 
@@ -19,7 +20,7 @@ logger = logging.getLogger(__name__)
 class SampleService:
     """Service for sample management operations"""
     
-    def __init__(self, db: AsyncSession):
+    def __init__(self, db: Session):
         self.db = db
     
     async def create_sample(self, sample_data: SampleCreate, created_by: str) -> Sample:
@@ -158,7 +159,58 @@ class SampleService:
             logger.error(f"Error updating sample status {sample_id}: {e}")
             raise
     
-    async def list_samples_paginated(
+    def update_sample_status_sync(
+        self,
+        sample_id: str,
+        new_status: SampleStatusEnum,
+        notes: str = None,
+        updated_by: str = None
+    ) -> Optional[Sample]:
+        """Synchronous version: Update sample status with automatic timestamp handling"""
+        try:
+            # Get sample by sample_id
+            query = select(Sample).where(Sample.sample_id == sample_id)
+            result = self.db.execute(query)
+            sample = result.scalar_one_or_none()
+            
+            if not sample:
+                return None
+            
+            old_status = sample.status
+            sample.status = SampleStatus(new_status.value)
+            
+            # Update timestamps based on status
+            now = datetime.utcnow()
+            if new_status == SampleStatusEnum.RECEIVED:
+                sample.received_date = now
+            elif new_status == SampleStatusEnum.IN_PROCESSING:
+                sample.processing_started_at = now
+            elif new_status in [SampleStatusEnum.PROCESSING_COMPLETE, SampleStatusEnum.REPORT_GENERATED]:
+                sample.processing_completed_at = now
+            
+            # Add notes if provided
+            if notes:
+                existing_notes = sample.notes or ""
+                timestamp_note = f"[{now.isoformat()}] Status: {old_status} -> {new_status}"
+                if notes:
+                    timestamp_note += f" - {notes}"
+                sample.notes = f"{existing_notes}\n{timestamp_note}".strip()
+            
+            sample.updated_by = updated_by
+            sample.updated_at = now
+            
+            self.db.commit()
+            self.db.refresh(sample)
+            
+            logger.info(f"Sample {sample_id} status updated from {old_status} to {new_status}")
+            return sample
+            
+        except Exception as e:
+            self.db.rollback()
+            logger.error(f"Error updating sample status {sample_id}: {e}")
+            raise
+    
+    def list_samples_paginated(
         self,
         page: int = 1,
         page_size: int = 20,
@@ -185,7 +237,7 @@ class SampleService:
             if filters:
                 count_query = count_query.where(and_(*filters))
             
-            total_result = await self.db.execute(count_query)
+            total_result = self.db.execute(count_query)
             total = total_result.scalar()
             
             # Apply pagination
@@ -193,7 +245,7 @@ class SampleService:
             query = query.offset(offset).limit(page_size)
             
             # Execute query
-            result = await self.db.execute(query)
+            result = self.db.execute(query)
             samples = result.scalars().all()
             
             return list(samples), total
@@ -255,10 +307,122 @@ class SampleService:
         # TODO: Implement status update notification logic
         logger.info(f"TODO: Send status update notifications for sample {sample_id}, status: {new_status}")
     
-    async def _sample_id_exists(self, sample_id: str) -> bool:
+    def _sample_id_exists(self, sample_id: str) -> bool:
         """Check if sample ID already exists"""
-        result = await self.db.execute(
-            select(func.count(Sample.id)).where(Sample.sample_id == sample_id)
-        )
-        count = result.scalar()
-        return count > 0
+        logger.info(f"Checking if sample_id {sample_id} exists, db session: {self.db}")
+        
+        try:
+            result = self.db.execute(
+                select(func.count(Sample.id)).where(Sample.sample_id == sample_id)
+            )
+            logger.info(f"Query executed successfully, result: {result}")
+            
+            count = result.scalar()
+            logger.info(f"Count result: {count}")
+            
+            return count > 0
+        except Exception as e:
+            logger.error(f"Error in _sample_id_exists: {e}")
+            raise
+    
+    def _ensure_local_customer_exists(self, customer_id: int, customer_info: dict = None):
+        """Ensure customer exists in local database, create if not exists"""
+        try:
+            # Check if customer already exists locally
+            existing_customer = self.db.execute(
+                select(Customer).where(Customer.id == customer_id)
+            ).scalar_one_or_none()
+            
+            if existing_customer:
+                logger.info(f"Customer {customer_id} already exists locally")
+                return
+            
+            # Customer doesn't exist locally, create from external info
+            if not customer_info:
+                logger.warning(f"No customer info provided for customer {customer_id}, creating minimal entry")
+                customer_info = {
+                    'customer_id': customer_id,
+                    'first_name': 'Unknown',
+                    'last_name': 'Customer',
+                    'email': f'customer_{customer_id}@unknown.com',
+                    'status': 'active'
+                }
+            
+            # Create local customer entry
+            local_customer = Customer(
+                id=customer_id,  # Use the same ID as external system
+                customer_id=str(customer_id),  # Set customer_id field too
+                first_name=customer_info.get('first_name', 'Unknown'),
+                last_name=customer_info.get('last_name', 'Customer'),
+                email=customer_info.get('email', f'customer_{customer_id}@unknown.com'),
+                phone_number=customer_info.get('phone_number', ''),
+                status=CustomerStatus.ACTIVE,  # Use enum instead of string
+                created_by='system',
+                updated_by='system'
+            )
+            
+            self.db.add(local_customer)
+            self.db.commit()
+            
+            logger.info(f"Created local customer entry for customer {customer_id}")
+            
+        except Exception as e:
+            self.db.rollback()
+            logger.error(f"Error ensuring local customer exists: {e}")
+            raise
+    
+    def create_lab_sample(self, sample_data: LabSampleCreate, created_by: str, customer_info: dict = None) -> Sample:
+        """Create a new lab sample with auto-generated ID"""
+        try:
+            logger.info(f"Starting create_lab_sample for customer {sample_data.customer_id}")
+            
+            # Ensure customer exists in local database
+            self._ensure_local_customer_exists(sample_data.customer_id, customer_info)
+            
+            # Auto-generate unique sample ID
+            import uuid
+            unique_suffix = str(uuid.uuid4())[:8].upper()
+            sample_id = f"LAB-{sample_data.customer_id}-{unique_suffix}"
+            
+            logger.info(f"Generated sample_id: {sample_id}, checking uniqueness...")
+            
+            # Ensure uniqueness
+            while self._sample_id_exists(sample_id):
+                unique_suffix = str(uuid.uuid4())[:8].upper()
+                sample_id = f"LAB-{sample_data.customer_id}-{unique_suffix}"
+            
+            logger.info(f"Creating sample instance with ID: {sample_id}")
+            
+            # Create sample instance with auto-populated fields
+            sample = Sample(
+                sample_id=sample_id,
+                sample_type=SampleType(sample_data.sample_type),  # Fixed: sample_type is already a string
+                status=SampleStatus.RECEIVED,  # Lab samples are received immediately
+                customer_id=sample_data.customer_id,
+                vendor_id=None,  # Lab samples don't have vendor
+                participant_id=None,  # Auto-populate as None
+                collection_date=datetime.utcnow(),  # Collection date is now
+                received_date=datetime.utcnow(),   # Received date is now
+                barcode=None,  # No barcode initially
+                metadata={"source": "lab_registration", "registered_at": datetime.utcnow().isoformat()},
+                notes=sample_data.notes or "",
+                created_by=created_by,
+                updated_by=created_by
+            )
+            
+            logger.info(f"Adding sample to database session...")
+            self.db.add(sample)
+            
+            logger.info(f"Committing to database...")
+            self.db.commit()
+            
+            logger.info(f"Refreshing sample instance...")
+            self.db.refresh(sample)
+            
+            logger.info(f"Lab sample {sample_id} created successfully for customer {sample_data.customer_id}")
+            return sample
+            
+        except Exception as e:
+            self.db.rollback()
+            logger.error(f"Error creating lab sample: {e}")
+            raise

@@ -81,6 +81,22 @@ class SampleCreate(SampleBase):
         }
 
 
+class LabSampleCreate(BaseModel):
+    """Schema for lab sample registration - minimal fields, others auto-generated"""
+    customer_id: int = Field(..., description="Customer ID (required)")
+    sample_type: SampleTypeEnum = Field(..., description="Type of biological sample")
+    notes: Optional[str] = Field(None, description="Sample notes")
+
+    class Config:
+        json_schema_extra = {
+            "example": {
+                "customer_id": 264,
+                "sample_type": "stool",
+                "notes": "Sample brought to lab by customer"
+            }
+        }
+
+
 class SampleUpdate(BaseModel):
     """Schema for updating sample information"""
     sample_type: Optional[SampleTypeEnum] = None
